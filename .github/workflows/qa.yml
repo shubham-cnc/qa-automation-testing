@@ -1,0 +1,215 @@
+# Canonical QA Automation workflow — copied into a target repo at
+# .github/workflows/qa.yml by scripts/onboard.js. See docs/ONBOARDING.md.
+#
+# Auto-detects Node/TS, PHP, or Flutter so this one file works for any
+# stack — do not fork it into per-stack copies, extend the "Detect stack"
+# step instead.
+
+name: QA Automation
+run-name: "${{ github.event_name == 'push' && format('QA (qa-test push) - {0}', github.event.head_commit.message) || format('QA #{0} - {1}', github.event.client_payload.ticket.id, github.event.client_payload.commit.message) }}"
+
+on:
+  repository_dispatch:  
+    types: [qa-trigger]
+  # Temporary testing-phase trigger: any push to qa-test runs QA directly,
+  # bypassing Redmine entirely (no ticket, no status update — see
+  # run-agent.js's `no_redmine` handling). Remove this block once the team
+  # no longer needs a Redmine-free way to trigger a run.
+  push:
+    branches: [qa-test]
+
+permissions:
+  contents: write
+
+jobs:
+  qa:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.client_payload.commit.sha || github.sha }}
+
+      - name: Detect stack
+        id: stack
+        run: |
+          if [ -f package.json ]; then
+            echo "type=node" >> "$GITHUB_OUTPUT"
+            # Coarse, bash-only mirror of the same frontend-framework list
+            # src/projectDetector.js uses — this one has to run in plain bash
+            # because it decides infra (start a dev server?) before Node/the
+            # tool repo's own deps are available. Keep the dependency list in
+            # sync with FRONTEND_DEPS in projectDetector.js if it changes.
+            if grep -qE '"(react|next|vue|@angular/core|svelte|nuxt)"[[:space:]]*:' package.json; then
+              echo "is_frontend=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "is_frontend=false" >> "$GITHUB_OUTPUT"
+            fi
+          elif [ -f composer.json ]; then
+            echo "type=php" >> "$GITHUB_OUTPUT"
+          elif [ -f pubspec.yaml ]; then
+            echo "type=flutter" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No package.json, composer.json, or pubspec.yaml found at repo root — QA agent will run without a pre-installed stack toolchain."
+            echo "type=unknown" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Node.js
+        if: steps.stack.outputs.type == 'node'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install Node dependencies
+        if: steps.stack.outputs.type == 'node'
+        run: npm ci
+
+      # Frontend repos need Playwright even when the project never added it
+      # itself. Reuse an existing install untouched; only bootstrap (Chromium
+      # only, for speed — extensible to more browsers later) when it's
+      # genuinely absent.
+      - name: Install Playwright (frontend bootstrap, if missing)
+        id: playwright-bootstrap
+        if: steps.stack.outputs.is_frontend == 'true'
+        run: |
+          if [ ! -d node_modules/@playwright/test ]; then
+            echo "Playwright not found as a dependency — installing for this run (Chromium only)."
+            npm install --no-save @playwright/test
+            npx playwright install --with-deps chromium
+            echo "bootstrapped=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Playwright already present as a project dependency — reusing existing setup."
+          fi
+
+      # Cache Playwright's downloaded browser binaries, keyed on the
+      # installed @playwright/test version + OS, so unchanged versions
+      # skip the (slow) browser download on every run.
+      - name: Get installed Playwright version
+        if: steps.stack.outputs.type == 'node'
+        id: playwright-version
+        run: |
+          PW_VERSION=$(node -p "require('./node_modules/@playwright/test/package.json').version" 2>/dev/null || echo "")
+          echo "version=$PW_VERSION" >> "$GITHUB_OUTPUT"
+        continue-on-error: true
+
+      - name: Cache Playwright browsers
+        if: steps.stack.outputs.type == 'node' && steps.playwright-version.outputs.version != ''
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ steps.playwright-version.outputs.version }}
+
+      - name: Install Playwright browsers (if needed)
+        if: steps.stack.outputs.type == 'node' && steps.playwright-version.outputs.version != '' && steps.playwright-cache.outputs.cache-hit != 'true' && steps.playwright-bootstrap.outputs.bootstrapped != 'true'
+        run: npx playwright install --with-deps
+        continue-on-error: true
+
+      # Frontend E2E/UI tests need a live app to point at. Prefer the
+      # project's own dev script, fall back to start; either can be
+      # overridden per repo via a `start_command:`/`base_url:` line in
+      # .qa/project.yml. Never blocks the run — if nothing responds in time,
+      # the agent proceeds without a confirmed live URL (same graceful
+      # fallback as an unrecognized stack).
+      - name: Start frontend dev server
+        if: steps.stack.outputs.is_frontend == 'true'
+        run: |
+          START_CMD=""
+          BASE_URL_OVERRIDE=""
+
+          if [ -f .qa/project.yml ]; then
+            BASE_URL_OVERRIDE=$(grep -E '^base_url:' .qa/project.yml | head -1 | sed 's/^base_url:[[:space:]]*//')
+            OVERRIDE_START_CMD=$(grep -E '^start_command:' .qa/project.yml | head -1 | sed 's/^start_command:[[:space:]]*//')
+            [ -n "$OVERRIDE_START_CMD" ] && START_CMD="$OVERRIDE_START_CMD"
+          fi
+
+          # An already-live base_url (e.g. a staging/deployed URL) means
+          # there's nothing to start locally — use it directly and stop here.
+          if [ -n "$BASE_URL_OVERRIDE" ] && [ -z "$OVERRIDE_START_CMD" ]; then
+            echo "Using base_url override from .qa/project.yml: $BASE_URL_OVERRIDE — skipping local dev server startup."
+            echo "QA_BASE_URL=$BASE_URL_OVERRIDE" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          if [ -z "$START_CMD" ]; then
+            if node -e "process.exit(require('./package.json').scripts?.dev ? 0 : 1)" 2>/dev/null; then
+              START_CMD="npm run dev"
+            elif node -e "process.exit(require('./package.json').scripts?.start ? 0 : 1)" 2>/dev/null; then
+              START_CMD="npm run start"
+            fi
+          fi
+
+          if [ -z "$START_CMD" ]; then
+            echo "::warning::No dev/start script found in package.json (and no start_command: override in .qa/project.yml) — QA agent will run without a live frontend URL."
+            exit 0
+          fi
+
+          echo "Starting frontend with: $START_CMD"
+          nohup $START_CMD > /tmp/qa-frontend.log 2>&1 &
+
+          READY_URL=""
+          if [ -n "$BASE_URL_OVERRIDE" ]; then
+            READY_URL="$BASE_URL_OVERRIDE"
+          else
+            DEADLINE=$((SECONDS + 60))
+            while [ "$SECONDS" -lt "$DEADLINE" ]; do
+              for PORT in 3000 5173 8080 4200; do
+                if curl -sSf "http://localhost:$PORT" -o /dev/null 2>/dev/null; then
+                  READY_URL="http://localhost:$PORT"
+                  break 2
+                fi
+              done
+              sleep 2
+            done
+          fi
+
+          if [ -n "$READY_URL" ]; then
+            echo "Frontend reachable at $READY_URL"
+            echo "QA_BASE_URL=$READY_URL" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Frontend did not respond on any common port within 60s — QA agent will run without a confirmed live URL. See /tmp/qa-frontend.log for startup output."
+          fi
+
+      - name: Setup PHP
+        if: steps.stack.outputs.type == 'php'
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          tools: composer
+          coverage: none
+
+      - name: Install PHP dependencies
+        if: steps.stack.outputs.type == 'php'
+        run: composer install --no-interaction --prefer-dist
+
+      - name: Setup Flutter
+        if: steps.stack.outputs.type == 'flutter'
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Install Flutter dependencies
+        if: steps.stack.outputs.type == 'flutter'
+        run: flutter pub get
+
+      # Bundles the tool's own repo (via `uses:`) — no PAT/clone needed, only
+      # requires this tool repo's Settings → Actions → General → Access to
+      # allow "repositories in the organization". See docs/ONBOARDING.md.
+      #
+      # TESTING: pinned to the feature branch while this is being validated —
+      # switch to @main once merged and confirmed working.
+      - name: Run QA Agent
+        uses: teamcnc/qa-workflow-automation/.github/actions/run-agent@feature/testing-workflow
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          redmine_url: ${{ secrets.REDMINE_URL }}
+          redmine_api_key: ${{ secrets.REDMINE_API_KEY }}
+          aws_access_key_id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws_region: ${{ secrets.AWS_REGION }}
+          s3_bucket: ${{ secrets.S3_BUCKET }}
+          context_bundle: ${{ github.event_name == 'repository_dispatch' && toJson(github.event.client_payload) || '' }}

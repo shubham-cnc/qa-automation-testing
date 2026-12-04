@@ -1,0 +1,19 @@
+# Optional per-project context for the QA agent. Free text — read verbatim
+# by webhookHandler.js and handed to the agent as extra context alongside
+# the ticket and diff. Delete anything you don't need; this file is optional.
+
+# Framework / stack notes the agent might not infer correctly on its own,
+# e.g.:
+# This is a Node/TypeScript API using Jest + Supertest. Run tests with
+# `npx jest --no-coverage`. Test files live under src/__tests__/.
+#
+# For a PHP project:
+# This is a Laravel app using PHPUnit. Run tests with `vendor/bin/phpunit`.
+# Feature tests live under tests/Feature/, unit tests under tests/Unit/.
+
+# Any special instructions, conventions, or gotchas the agent should know
+# about this project (auth flows to mock, endpoints to avoid hitting live,
+# naming conventions for generated test files, etc.)
+
+# base_url: http://localhost:5173
+# start_command: npm run dev
