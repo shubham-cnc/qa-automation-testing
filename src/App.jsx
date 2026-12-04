@@ -56,7 +56,7 @@ export default function App() {
       </section>
 
       <section id="pricing" className="section alt">
-        <h2>Simple pricing</h2>
+        <h2>Simple pricing for everyone</h2>
         <div className="grid">
           {plans.map((p) => (
             <div className={`card plan ${p.featured ? 'featured' : ''}`} key={p.name} data-testid="pricing-card">
