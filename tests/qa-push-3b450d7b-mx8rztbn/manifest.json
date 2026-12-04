@@ -1,0 +1,20 @@
+{
+  "run_id": "qa-push-3b450d7b-mx8rztbn",
+  "ticket_id": "push-3b450d7b",
+  "commit_sha": "3b450d7b5cf9aa82ed8f3bccc06f17b65892ee45",
+  "repository": {
+    "owner": "shubham-cnc",
+    "repo": "qa-automation-testing"
+  },
+  "is_production": false,
+  "generated_at": "2026-12-04T09:23:59.905Z",
+  "source_files": [
+    "package.json",
+    "src/App.jsx",
+    "vite.config.js"
+  ],
+  "test_files": [
+    "tests/qa-push-3b450d7b-mx8rztbn/playwright.config.js",
+    "tests/qa-push-3b450d7b-mx8rztbn/pricing-header.spec.js"
+  ]
+}
