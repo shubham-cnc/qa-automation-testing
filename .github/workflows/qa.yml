@@ -195,21 +195,23 @@ jobs:
         if: steps.stack.outputs.type == 'flutter'
         run: flutter pub get
 
-      # Bundles the tool's own repo (via `uses:`) — no PAT/clone needed, only
-      # requires this tool repo's Settings → Actions → General → Access to
-      # allow "repositories in the organization". See docs/ONBOARDING.md.
-      #
-      # TESTING: pinned to the feature branch while this is being validated —
-      # switch to @main once merged and confirmed working.
+      # Personal repo: can't `uses:` an action from the private teamcnc repo
+      # directly, so download the tool with a token, then run its action locally.
+      - name: Download QA tool
+        uses: actions/checkout@v4
+        with:
+          repository: teamcnc/qa-workflow-automation
+          ref: feature/testing-workflow
+          token: ${{ secrets.QA_TOOL_TOKEN }}
+          path: .qa-tool
+
       - name: Run QA Agent
-        uses: teamcnc/qa-workflow-automation/.github/actions/run-agent@feature/testing-workflow
+        uses: ./.qa-tool/.github/actions/run-agent
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          redmine_url: ${{ secrets.REDMINE_URL }}
-          redmine_api_key: ${{ secrets.REDMINE_API_KEY }}
           aws_access_key_id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws_secret_access_key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws_region: ${{ secrets.AWS_REGION }}
           s3_bucket: ${{ secrets.S3_BUCKET }}
-          context_bundle: ${{ github.event_name == 'repository_dispatch' && toJson(github.event.client_payload) || '' }}
+          context_bundle: ''
